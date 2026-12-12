@@ -176,3 +176,71 @@ RegisterStatus register_client(ClientConnection *connection) {
     }
   }
 }
+
+ReconnectStatus reconnect_client(ClientConnection *connection,
+                                 const std::string &username,
+                                 const std::string &token) {
+  std::string recon_payload = username + "|" + token;
+
+  auto recon_pkt = create_packet_stream(PacketType::Reconnnect, recon_payload);
+
+  queue_write(connection, recon_pkt);
+
+  FlushResult write_status = flush_write(connection);
+
+  if (write_status != FlushResult::QueueEmpty) {
+    return ReconnectStatus::ConnectionLost;
+  }
+
+  std::size_t iteration = 0;
+
+  while (true) {
+
+    ProcessStreamResult result = process_data_stream(connection->rx_buffer);
+
+    switch (result.status) {
+
+    case ProcessStreamStatus::Acknowledgement:
+
+      if (result.message == "OK") {
+        return ReconnectStatus::Success;
+      }
+
+      if (result.message == "NO") {
+        return ReconnectStatus::SessionRejected;
+      }
+
+      return ReconnectStatus::ProtocolError;
+
+    case ProcessStreamStatus::ErrorAck:
+
+      return ReconnectStatus::ProtocolError;
+
+    case ProcessStreamStatus::BufferEmpty:
+    case ProcessStreamStatus::IncompletePacket: {
+
+      ReadResult read_status = handle_read(connection);
+
+      switch (read_status) {
+
+      case ReadResult::DataReceived:
+        continue;
+
+      case ReadResult::ConnectionClosed:
+      case ReadResult::FatalError:
+      case ReadResult::Ignored:
+      case ReadResult::WantRead:
+      case ReadResult::WantWrite:
+        return ReconnectStatus::ConnectionLost;
+      }
+
+      break;
+    }
+
+    case ProcessStreamStatus::InvalidProtocolError:
+    case ProcessStreamStatus::PrintMessage:
+    case ProcessStreamStatus::ReceivedPong:
+      return ReconnectStatus::ProtocolError;
+    }
+  }
+}

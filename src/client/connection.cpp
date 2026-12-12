@@ -1,4 +1,5 @@
 #include "client/connection.hpp"
+#include <string>
 
 EstablishConnectionStatus
 ConnectionManager::establish_connection(SSL_CTX *ctx,
@@ -47,9 +48,11 @@ void ConnectionManager::close_connection() {
   connection.read_waiting_for_write = false;
   connection.write_waiting_for_read = false;
 
-  if (ssl)
+  if (ssl) {
     SSL_free(ssl);
+  }
 
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
 }

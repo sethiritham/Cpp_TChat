@@ -44,7 +44,6 @@ AcceptClientStatus ClientManager::accept_client(int server_fd, SSL_CTX *ssl_ctx,
   if (SSL_set_fd(ssl, client_fd) != 1) {
     SSL_free(ssl);
     close(client_fd);
-    return AcceptClientStatus::FailedHandshake;
   }
 
   if (SSL_accept(ssl) != 1) {
@@ -93,9 +92,12 @@ DisconnectStatus ClientManager::disconnect(ClientConnection *connection) {
     if (session.connection == connection) {
       session.connection = nullptr;
 
-      if (session.state == SessionState::Connected) {
+      if (session.state == SessionState::Connected ||
+          session.state == SessionState::Reconnected) {
         session.state = SessionState::Disconnected;
         session.disconnected_at = ClientSession::Clock::now();
+        const std::int64_t now = std::time(nullptr);
+        upsert_session(username, session.token, now, now + SESSION_TTL_SECONDS);
       }
 
       break;
@@ -154,9 +156,9 @@ KickStatus ClientManager::kick(const std::string &username) {
     return KickStatus::ClientNotFound;
   }
 
-  ClientSession session = it->second;
-
+  ClientSession &session = it->second;
   session.state = SessionState::Kicked;
+  delete_session(username);
 
   if (session.connection) {
     DisconnectStatus status = disconnect(session.connection);
@@ -170,24 +172,15 @@ KickStatus ClientManager::kick(const std::string &username) {
 }
 
 void ClientManager::pong(ClientConnection *connection) {
-
-  if (!connection || connection->fd < 0 || !connection->ssl) {
-    std::cerr << "[PONG] Invalid connection\n";
-    return;
-  }
-
   connection->last_seen = ClientConnection::Clock::now();
 
-  auto pong_packet = create_packet_stream(PacketType::Pong, "");
-
+  std::vector<uint8_t> pong_packet = create_packet_stream(PacketType::Pong, "");
   queue_write(connection, pong_packet);
 }
 
 ClientSession *
 ClientManager::find_sesssion_from_connection(ClientConnection *connection) {
-
   for (auto &[username, session] : sessions_) {
-
     if (session.connection == connection) {
       return &session;
     }
@@ -196,23 +189,31 @@ ClientManager::find_sesssion_from_connection(ClientConnection *connection) {
   return nullptr;
 }
 
-void ClientManager::reconnect_client(std::string username,
+bool ClientManager::reconnect_client(std::string username,
                                      ClientConnection *connection) {
 
   auto it = connections_.find(connection->fd);
 
   auto sess_it = sessions_.find(username);
 
-  if (sess_it != sessions_.end() && it != connections_.end()) {
-    if (sessions_[username].state == SessionState::Disconnected) {
-      sessions_[username].connection = connection;
-      sessions_[username].state = SessionState::Reconnected;
-      sessions_[username].disconnected_at = {};
-
-      connection->status = ConnectionStatus::Authenticated;
-      connection->last_seen = ClientConnection::Clock::now();
-    }
+  if (sess_it == sessions_.end() || it == connections_.end()) {
+    return false;
   }
+
+  ClientSession &session = sess_it->second;
+
+  if (session.state != SessionState::Disconnected) {
+    return false;
+  }
+
+  session.connection = connection;
+  session.state = SessionState::Reconnected;
+  session.disconnected_at = {};
+
+  connection->status = ConnectionStatus::Authenticated;
+  connection->last_seen = ClientConnection::Clock::now();
+
+  return true;
 }
 
 void ClientManager::mark_timed_out_connections() {
@@ -225,6 +226,10 @@ void ClientManager::mark_timed_out_connections() {
         std::chrono::duration<double>(Clock::now() - connection.last_seen)
             .count();
 
+    std::cerr << "[TIMEOUT CHECK]"
+              << " fd = " << fd << " age = " << age << " seconds"
+              << " status = " << static_cast<int>(connection.status)
+              << " tx_queue = " << connection.tx_queue.size() << '\n';
     if (connection.status == ConnectionStatus::Closing ||
         connection.status == ConnectionStatus::AwaitingAuth)
       continue;
@@ -252,10 +257,20 @@ void ClientManager::remove_timed_out_connections() {
 }
 
 void ClientManager::mark_expired_sessions() {
+  const std::int64_t wall_now = std::time(nullptr);
   const auto now = ClientConnection::Clock::now();
-  constexpr auto grace_period = std::chrono::seconds(60);
+  constexpr auto grace_period = std::chrono::seconds(SESSION_TTL_SECONDS);
+
+  delete_expired_sessions(wall_now);
 
   for (auto &[username, session] : sessions_) {
+    if (session.state == SessionState::Connected ||
+        session.state == SessionState::Reconnected) {
+      upsert_session(username, session.token, wall_now,
+                     wall_now + SESSION_TTL_SECONDS);
+      continue;
+    }
+
     if (session.state != SessionState::Disconnected) {
       continue;
     }
@@ -285,14 +300,31 @@ void ClientManager::remove_expired_sessions() {
 }
 
 bool ClientManager::verify_session(const std::string &username,
-                                   const std::string &token) const {
+                                   const std::string &token) {
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  SHA256(reinterpret_cast<const unsigned char *>(token.data()), token.size(),
+         digest);
+  const std::string hash(reinterpret_cast<const char *>(digest),
+                         sizeof(digest));
+
   auto it = sessions_.find(username);
+  if (it != sessions_.end())
+    return it->second.token == hash;
 
-  if (it == sessions_.end()) {
+  StoredSession stored;
+  if (find_session(username, stored) != SessionLookupStatus::Found ||
+      stored.expires_at <= std::time(nullptr) || stored.token_hash != hash)
     return false;
-  }
 
-  return it->second.token == token;
+  ClientSession session;
+  session.username = username;
+  session.token = hash;
+  session.connection = nullptr;
+  session.state = SessionState::Disconnected;
+  session.disconnected_at = ClientSession::Clock::now();
+
+  add_session(session);
+  return true;
 }
 
 void ClientManager::for_each_connection(
@@ -313,4 +345,11 @@ ClientConnection *ClientManager::find_connection(int fd) {
 
 void ClientManager::add_session(ClientSession session) {
   sessions_[session.username] = session;
+
+  const std::int64_t now = std::time(nullptr);
+  if (!upsert_session(session.username, session.token, now,
+                      now + SESSION_TTL_SECONDS)) {
+    print_message("Could not persist session for " + session.username,
+                  PrintKind::Error);
+  }
 }

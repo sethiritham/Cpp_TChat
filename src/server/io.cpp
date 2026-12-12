@@ -102,8 +102,9 @@ std::vector<int> broadcast(int sender_fd, const std::vector<uint8_t> &packet,
 
 ReadResult handle_read(ClientConnection *connection) {
 
-  if (!connection || !connection->ssl)
+  if (!connection || !connection->ssl) {
     return ReadResult::FatalError;
+  }
 
   if (connection->status == ConnectionStatus::Closing)
     return ReadResult::Ignored;
@@ -144,6 +145,8 @@ ReadResult handle_read(ClientConnection *connection) {
 
     if (ssl_err == SSL_ERROR_SYSCALL && saved_errno == EINTR)
       continue;
+
+    const int err = SSL_get_error(connection->ssl, bytes_read);
 
     return ReadResult::FatalError;
   }

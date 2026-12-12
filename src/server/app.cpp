@@ -90,6 +90,11 @@ int ServerApp::initialize() {
 
   create_user_database();
 
+  if (!create_session_table()) {
+    print_message("Unable to create session table", PrintKind::Error);
+    return -1;
+  }
+
   std::string input_buffer;
   p_running = true;
 

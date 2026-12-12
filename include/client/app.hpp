@@ -56,6 +56,8 @@ private:
   int p_kq = -1;
   std::vector<struct kevent> p_event_list;
 
+  bool p_reconnect_requested = false;
+
   using Clock = std::chrono::steady_clock;
   sockaddr_in p_server_addr{};
 
@@ -86,9 +88,13 @@ private:
 
   bool handle_register_status(RegisterStatus status);
 
+  bool begin_reconnect();
+
   bool init_chat();
 
   bool handle_process_stream_result(ProcessStreamResult result);
+
+  bool attempt_reconnect();
 
   void handle_read_result(ReadResult result);
 
@@ -96,13 +102,19 @@ private:
 
   void handle_flush_result(FlushResult result);
 
+  bool server_heartbeat_expired();
+
   void handle_timer_event();
 
   void read_event();
 
+  bool register_connection_events();
+
   void write_event();
 
   void handle_console_input_result(ConsoleInputResult result);
+
+  void unregister_connection_events(int fd);
 
   void console_write_event();
 

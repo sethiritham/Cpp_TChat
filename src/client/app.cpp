@@ -1,5 +1,10 @@
 #include "client/app.hpp"
+#include "common/protocol.hpp"
 #include "common/ui.hpp"
+#include <algorithm>
+#include <chrono>
+#include <ios>
+#include <thread>
 
 SSL_CTX *ClientApp::init_client_ssl_context() {
 
@@ -102,7 +107,6 @@ bool ClientApp::perform_login_action(LoginAction action) {
 
     case LoginAction::Abort:
       disconnect();
-      std::cout << "LOGIN FAILED!" << std::endl;
       return false;
 
     case LoginAction::RetryLogin: {
@@ -119,6 +123,47 @@ bool ClientApp::perform_login_action(LoginAction action) {
     }
     }
   }
+}
+
+bool ClientApp::register_connection_events() {
+
+  auto &connection = p_manager.connection;
+
+  if (p_kq < 0 || connection.fd < 0 || !connection.ssl)
+    return false;
+
+  struct kevent ev{};
+
+  EV_SET(&ev, connection.fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
+
+  if (kevent(p_kq, &ev, 1, nullptr, 0, nullptr) < 0) {
+
+    std::cerr << "[KQUEUE] Failed to register READ event: " << strerror(errno)
+              << '\n';
+
+    return false;
+  }
+
+  bool needs_write =
+      connection.read_waiting_for_write ||
+      (!connection.tx_queue.empty() && !connection.write_waiting_for_read);
+
+  if (needs_write) {
+
+    EV_SET(&ev, connection.fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, nullptr);
+
+    if (kevent(p_kq, &ev, 1, nullptr, 0, nullptr) < 0) {
+
+      std::cerr << "[KQUEUE] Failed to register WRITE event: "
+                << strerror(errno) << '\n';
+
+      return false;
+    }
+  }
+
+  std::cerr << "[KQUEUE] Registered connection FD: " << connection.fd << '\n';
+
+  return true;
 }
 
 void ClientApp::enable_write_event() {
@@ -159,17 +204,20 @@ bool ClientApp::init_chat() {
 
   nodelay(inputWin, true);
 
-  struct kevent evs[3];
+  if (!register_connection_events()) {
+    close(p_kq);
+    p_kq = -1;
+    return false;
+  }
 
-  EV_SET(&evs[0], connection.fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0,
-         nullptr);
+  struct kevent evs[2]{};
 
-  EV_SET(&evs[1], STDIN_FILENO, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
+  EV_SET(&evs[0], STDIN_FILENO, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
 
-  EV_SET(&evs[2], CLIENT_TIMER_IDENT, EVFILT_TIMER, EV_ADD | EV_ENABLE,
+  EV_SET(&evs[1], CLIENT_TIMER_IDENT, EVFILT_TIMER, EV_ADD | EV_ENABLE,
          NOTE_SECONDS, 5, nullptr);
 
-  if (kevent(p_kq, evs, 3, nullptr, 0, nullptr) < 0) {
+  if (kevent(p_kq, evs, 2, nullptr, 0, nullptr) < 0) {
     close(p_kq);
     p_kq = -1;
     return false;
@@ -181,7 +229,6 @@ bool ClientApp::init_chat() {
 
   return true;
 }
-
 bool ClientApp::handle_process_stream_result(ProcessStreamResult result) {
   switch (result.status) {
 
@@ -243,11 +290,21 @@ void ClientApp::handle_read_result(ReadResult result) {
 
     break;
   }
-  case ReadResult::ConnectionClosed:
-    print_message("Server disconnected.", PrintKind::Error);
-    disconnect();
-    p_running = false;
+  case ReadResult::ConnectionClosed: {
+
+    print_message("Connection to server lost.", PrintKind::Error);
+
+    if (connection.status == ConnectionStatus::Authenticated &&
+        !p_username.empty() && !p_token.empty()) {
+
+      p_reconnect_requested = true;
+
+    } else {
+      p_running = false;
+    }
+
     return;
+  }
 
   case ReadResult::Ignored:
     return;
@@ -310,18 +367,111 @@ void ClientApp::handle_flush_result(FlushResult result) {
   }
 }
 
-void ClientApp::handle_timer_event() {
+bool ClientApp::server_heartbeat_expired() {
 
   auto &connection = p_manager.connection;
 
   auto now = ClientConnection::Clock::now();
 
   if (now - connection.last_server_activity >= std::chrono::seconds(10)) {
-
     print_message("Server heartbeat timeout.", PrintKind::Error);
+    p_reconnect_requested = true;
+    return true;
+  }
 
-    disconnect();
-    p_running = false;
+  return false;
+}
+
+bool ClientApp::attempt_reconnect() {
+
+  if (p_manager.establish_connection(ssl_ctx_, p_server_addr) !=
+      EstablishConnectionStatus::Established) {
+    return false;
+  }
+
+  ReconnectStatus status =
+      reconnect_client(&p_manager.connection, p_username, p_token);
+
+  if (status != ReconnectStatus::Success) {
+    return false;
+  }
+
+  if (!set_nonblocking(p_manager.connection.fd)) {
+    return false;
+  }
+
+  if (!register_connection_events()) {
+    return false;
+  }
+
+  p_manager.connection.last_server_activity = ClientConnection::Clock::now();
+
+  return true;
+}
+
+bool ClientApp::begin_reconnect() {
+
+  using Clock = std::chrono::steady_clock;
+
+  constexpr auto RECONNECT_TIMEOUT = std::chrono::seconds(60);
+  constexpr auto RETRY_INTERVAL = std::chrono::seconds(2);
+
+  const auto deadline = Clock::now() + RECONNECT_TIMEOUT;
+
+  int old_fd = p_manager.connection.fd;
+
+  if (old_fd >= 0) {
+    unregister_connection_events(old_fd);
+  }
+
+  p_manager.close_connection();
+
+  while (Clock::now() < deadline) {
+
+    if (attempt_reconnect()) {
+      return true;
+    }
+
+    int failed_fd = p_manager.connection.fd;
+
+    if (failed_fd >= 0) {
+      unregister_connection_events(failed_fd);
+    }
+
+    p_manager.close_connection();
+
+    auto remaining = deadline - Clock::now();
+
+    auto retry_delay =
+        std::chrono::duration_cast<Clock::duration>(RETRY_INTERVAL);
+
+    if (remaining > Clock::duration::zero()) {
+      std::this_thread::sleep_for(std::min(retry_delay, remaining));
+    }
+  }
+
+  return false;
+}
+
+void ClientApp::unregister_connection_events(int fd) {
+
+  if (p_kq < 0 || fd < 0)
+    return;
+
+  struct kevent ev{};
+
+  EV_SET(&ev, fd, EVFILT_READ, EV_DELETE, 0, 0, nullptr);
+  kevent(p_kq, &ev, 1, nullptr, 0, nullptr);
+
+  EV_SET(&ev, fd, EVFILT_WRITE, EV_DELETE, 0, 0, nullptr);
+  kevent(p_kq, &ev, 1, nullptr, 0, nullptr);
+}
+
+void ClientApp::handle_timer_event() {
+
+  auto &connection = p_manager.connection;
+
+  if (server_heartbeat_expired()) {
     return;
   }
 
@@ -525,6 +675,18 @@ void ClientApp::run() {
         read_event();
       } else if (p_event_list[i].filter == EVFILT_WRITE) {
         write_event();
+      }
+
+      if (p_reconnect_requested)
+        break;
+    }
+
+    if (p_reconnect_requested) {
+      p_reconnect_requested = false;
+
+      if (!begin_reconnect()) {
+        print_message("Unable to reconnect to server.", PrintKind::Error);
+        p_running = false;
       }
     }
   }

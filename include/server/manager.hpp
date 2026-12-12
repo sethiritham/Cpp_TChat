@@ -1,5 +1,6 @@
 #pragma once
 
+#include "server/sql_helper.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <map>
 #include <netinet/in.h>
 #include <openssl/err.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <string>
 #include <sys/event.h>
@@ -124,7 +126,7 @@ public:
 
   void remove_expired_sessions();
 
-  void reconnect_client(std::string username, ClientConnection *connection);
+  bool reconnect_client(std::string username, ClientConnection *connection);
 
   void check_client_timeout();
 
@@ -133,6 +135,5 @@ public:
   void for_each_connection(
       const std::function<void(int, ClientConnection &)> &callback);
 
-  bool verify_session(const std::string &username,
-                      const std::string &token) const;
+  bool verify_session(const std::string &username, const std::string &token);
 };

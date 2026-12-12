@@ -1,8 +1,12 @@
 #include "server/event_handler.hpp"
 #include "common/protocol.hpp"
 #include "common/ui.hpp"
+#include "server/sql_helper.hpp"
+#include <ctime>
 #include <iostream>
+#include <openssl/sha.h>
 #include <random>
+#include <string>
 
 #define SERVER_TIMER_IDENT 999
 
@@ -10,7 +14,7 @@ std::string generate_token() {
   const std::string characters =
       "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-  int length = 8;
+  int length = 32;
 
   std::random_device rd;
   std::mt19937 generator(rd());
@@ -47,6 +51,12 @@ void EventHandler::handle_login_case(VerifyClientStatus status,
 
     session.username = username;
     session.token = token;
+
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char *>(token.data()), token.size(),
+           digest);
+    session.token.assign(reinterpret_cast<const char *>(digest),
+                         sizeof(digest)); // hash only
 
     session.connection = connection;
     session.state = SessionState::Connected;
@@ -159,13 +169,24 @@ void EventHandler::handle_handshake_client(HandshakeResult result,
     break;
   }
   case HandshakeKind::Reconnect: {
-    if (client_manager_.verify_session(result.request.username,
-                                       result.request.token)) {
-      client_manager_.reconnect_client(result.request.username, connection);
+    const bool ok =
+        client_manager_.verify_session(result.request.username,
+                                       result.request.token) &&
+        client_manager_.reconnect_client(result.request.username, connection);
+
+    auto reply = create_packet_stream(PacketType::Ack, ok ? std::string("OK")
+                                                          : std::string("NO"));
+    queue_write(connection, reply);
+
+    if (ok) {
+      print_message("Session verified", PrintKind::Server);
     } else {
-      // log reconnect faliure?
-      client_manager_.disconnect(connection);
+      print_message("Reconnect rejected for " + result.request.username,
+                    PrintKind::Error);
+      connection->status = ConnectionStatus::Closing;
     }
+
+    enable_write_event(p_kq, connection->fd);
     break;
   }
   case HandshakeKind::Register: {

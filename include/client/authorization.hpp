@@ -38,8 +38,24 @@ enum class RegisterStatus {
   ConnectionLost
 };
 
+enum class ReconnectStatus {
+  Success,
+  SessionRejected,
+  ConnectionLost,
+  ProtocolError,
+  ServerError
+};
+
+struct ReconnectResult {
+  ReconnectStatus status{};
+};
+
 struct ClientConnection;
 
 LoginResult login_client(ClientConnection *connection);
 
 RegisterStatus register_client(ClientConnection *connection);
+
+ReconnectStatus reconnect_client(ClientConnection *connection,
+                                 const std::string &username,
+                                 const std::string &token);
