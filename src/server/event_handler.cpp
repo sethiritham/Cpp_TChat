@@ -2,6 +2,7 @@
 #include "common/protocol.hpp"
 #include "common/ui.hpp"
 #include "server/sql_helper.hpp"
+#include <algorithm>
 #include <ctime>
 #include <iostream>
 #include <openssl/sha.h>
@@ -328,16 +329,65 @@ void EventHandler::handle_read_result(ClientConnection *connection,
       handle_handshake_stream_status(handshake_result, connection);
 
     } else {
-
       ClientSession *session =
           client_manager_.find_sesssion_from_connection(connection);
+      if (!session)
+        break;
 
-      ProcessStreamResult result;
-      std::string message;
-      result = process_client_stream(connection->rx_buffer, message);
+      while (true) {
+        const std::size_t before = connection->rx_buffer.size();
+        std::string message;
+        ProcessStreamResult result =
+            process_client_stream(connection->rx_buffer, message);
 
-      handle_process_stream_result(result, session, message);
+        if (result == ProcessStreamResult::DisconnectClient ||
+            result == ProcessStreamResult::InvalidProtocolError) {
+          client_manager_.disconnect(connection);
+          return;
+        }
+
+        if (connection->rx_buffer.size() == before)
+          break;
+
+        const auto now = ClientConnection::Clock::now();
+        const double elapsed =
+            std::chrono::duration<double>(now - connection->last_refill)
+                .count();
+        connection->last_refill = now;
+        connection->tokens =
+            std::min(ClientConnection::BURST,
+                     connection->tokens + elapsed * ClientConnection::RATE);
+
+        if (connection->tokens >= ClientConnection::BURST / 2) {
+          connection->violations = 0;
+          connection->warned = false;
+        }
+
+        if (connection->tokens >= 1.0) {
+          connection->tokens -= 1.0;
+        } else {
+          if (++connection->violations > 50) {
+            client_manager_.disconnect(connection);
+            return;
+          }
+
+          if (result == ProcessStreamResult::PrintMessage) {
+            if (!connection->warned) {
+              auto warning = create_packet_stream(
+                  PacketType::Message,
+                  "S|Slow down, messages are being dropped.");
+              queue_write(connection, warning);
+              enable_write_event(p_kq, connection->fd);
+              connection->warned = true;
+            }
+            continue;
+          }
+        }
+
+        handle_process_stream_result(result, session, message);
+      }
     }
+
     break;
   }
   case ReadResult::FatalError: {

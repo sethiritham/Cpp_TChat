@@ -125,6 +125,9 @@ ReadResult handle_read(ClientConnection *connection) {
 
       connection->read_waiting_for_write = false;
 
+      if (SSL_pending(connection->ssl) > 0)
+        continue;
+
       return ReadResult::DataReceived;
     }
 

@@ -69,6 +69,14 @@ struct ClientConnection {
   bool read_waiting_for_write = false;
   bool write_waiting_for_read = false;
 
+  static constexpr double RATE = 5.0;   // tokens per second
+  static constexpr double BURST = 20.0; // bucket size
+
+  double tokens = BURST;
+  Clock::time_point last_refill = Clock::now();
+  int violations = 0;
+  bool warned = false;
+
   ClientConnection(int fd, SSL *ssl) : fd(fd), ssl(ssl) {}
 };
 

@@ -9,3 +9,5 @@ server.key
 *.db
 *.DS_Store
 
+database/
+*.log

@@ -23,7 +23,7 @@ endif
 # ==========================================
 
 CXXFLAGS += -std=c++17
-CXXFLAGS += -Wall -Wextra -Wpedantic
+CXXFLAGS += -Wall -Wextra -Wpedantic -Wimplicit-fallthrough
 CXXFLAGS += -g -O0
 
 
