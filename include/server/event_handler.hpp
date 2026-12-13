@@ -29,6 +29,7 @@ class EventHandler {
 public:
   ClientManager client_manager_;
   std::string console_input_buffer_;
+  std::chrono::steady_clock::time_point p_typing_until{};
 
 private:
   int p_kq;

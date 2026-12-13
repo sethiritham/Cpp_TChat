@@ -1,6 +1,7 @@
 #include "server/event_handler.hpp"
 #include "common/protocol.hpp"
 #include "common/ui.hpp"
+#include "server/message_handler.hpp"
 #include "server/sql_helper.hpp"
 #include <algorithm>
 #include <ctime>
@@ -309,6 +310,25 @@ void EventHandler::handle_process_stream_result(
     print_message(message, PrintKind::Client, session->username);
     return;
   }
+
+  case ProcessStreamResult::Typing: {
+    if (!session || !session->connection)
+      return;
+    auto packet = create_packet_stream(PacketType::Presence,
+                                       "typing|" + session->username);
+    for (int fd : broadcast(session->connection->fd, packet, client_manager_))
+      enable_write_event(p_kq, fd);
+
+    const std::string title = "[ " + session->username + " is typing... ]";
+    mvwhline(inputBorder, 0, 1, ACS_HLINE, screenWidth - 2);
+    mvwaddnstr(inputBorder, 0, 1, title.c_str(), screenWidth - 2);
+    wnoutrefresh(inputBorder);
+    wnoutrefresh(inputWin);
+    doupdate();
+    p_typing_until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+    return;
+  }
   case ProcessStreamResult::BufferEmpty: {
   }
   case ProcessStreamResult::ProcessComplete: {
@@ -371,8 +391,9 @@ void EventHandler::handle_read_result(ClientConnection *connection,
             return;
           }
 
-          if (result == ProcessStreamResult::PrintMessage) {
-            if (!connection->warned) {
+          if (result != ProcessStreamResult::SendPong) {
+            if (result == ProcessStreamResult::PrintMessage &&
+                !connection->warned) {
               auto warning = create_packet_stream(
                   PacketType::Message,
                   "S|Slow down, messages are being dropped.");
@@ -612,6 +633,15 @@ void EventHandler::timer_event() {
   client_manager_.mark_expired_sessions();
 
   client_manager_.remove_expired_sessions();
+
+  std::string roster = "online";
+  client_manager_.for_each_connection([&](int, ClientConnection &c) {
+    if (auto *s = client_manager_.find_sesssion_from_connection(&c))
+      roster += "|" + s->username;
+  });
+  auto packet = create_packet_stream(PacketType::Presence, roster);
+  for (int fd : broadcast(-1, packet, client_manager_))
+    enable_write_event(p_kq, fd);
 }
 
 void EventHandler::enable_write_event(int kq, int fd) {

@@ -344,7 +344,7 @@ ConsoleInputResult read_console_input(std::string &input_buffer) {
     wrefresh(inputWin);
   }
 
-  return {ConsoleInputStatus::NoInput, ""};
+  return {ConsoleInputStatus::NoInput, input_buffer};
 }
 
 std::string read_server_ip() {

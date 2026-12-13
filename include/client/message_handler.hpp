@@ -23,7 +23,8 @@ enum class ProcessStreamStatus {
   PrintMessage,
   ReceivedPong,
   Acknowledgement,
-  ErrorAck
+  ErrorAck,
+  Presence
 };
 
 struct ProcessStreamResult {

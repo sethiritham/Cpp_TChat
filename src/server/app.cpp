@@ -103,8 +103,9 @@ int ServerApp::initialize() {
 
 void ServerApp::run() {
   while (p_running) {
+    const timespec tick{0, 200'000'000};
     int nevents =
-        kevent(p_kq, nullptr, 0, p_event_list.data(), MAX_EVENTS, nullptr);
+        kevent(p_kq, nullptr, 0, p_event_list.data(), MAX_EVENTS, &tick);
     if (nevents < 0) {
       if (errno == EINTR)
         continue; // call interupted by async signal
@@ -144,6 +145,17 @@ void ServerApp::run() {
 
         p_event_handler.write_event(connection);
       }
+    }
+
+    if (p_event_handler.p_typing_until !=
+            std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() >= p_event_handler.p_typing_until) {
+      mvwhline(inputBorder, 0, 1, ACS_HLINE, screenWidth - 2);
+      mvwaddstr(inputBorder, 0, 1, "[ MESSAGE ]");
+      wnoutrefresh(inputBorder);
+      wnoutrefresh(inputWin);
+      doupdate();
+      p_event_handler.p_typing_until = {};
     }
   }
 }

@@ -69,6 +69,9 @@ private:
 
   SessionState p_state = SessionState::Connected;
 
+  std::chrono::steady_clock::time_point p_last_typing_sent{};
+  std::chrono::steady_clock::time_point p_typing_until{};
+
 private:
   SSL_CTX *init_client_ssl_context();
 

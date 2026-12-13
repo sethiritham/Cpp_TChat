@@ -112,6 +112,9 @@ ProcessStreamResult process_client_stream(std::vector<uint8_t> &rx_buffer,
     uint32_t payload_len = ntohl(header.payload_length);
     size_t total_size = sizeof(PacketHeader) + payload_len;
 
+    if (payload_len > MAX_MESSAGE_PAYLOAD_SIZE)
+      return ProcessStreamResult::InvalidProtocolError;
+
     if (rx_buffer.size() < total_size) {
       return ProcessStreamResult::IncompletePacket;
     }
@@ -131,6 +134,12 @@ ProcessStreamResult process_client_stream(std::vector<uint8_t> &rx_buffer,
       if (payload == "/quit") {
         return ProcessStreamResult::DisconnectClient;
       }
+      break;
+
+    case PacketType::Presence:
+      if (payload == "typing")
+        return ProcessStreamResult::Typing;
+      break;
 
     case PacketType::Ping:
       return ProcessStreamResult::SendPong;

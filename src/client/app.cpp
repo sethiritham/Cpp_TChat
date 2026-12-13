@@ -161,8 +161,6 @@ bool ClientApp::register_connection_events() {
     }
   }
 
-  std::cerr << "[KQUEUE] Registered connection FD: " << connection.fd << '\n';
-
   return true;
 }
 
@@ -252,7 +250,33 @@ bool ClientApp::handle_process_stream_result(ProcessStreamResult result) {
 
       print_message(result.message, PrintKind::Client, result.sender);
     }
+    if (p_typing_until != std::chrono::steady_clock::time_point{})
+      p_typing_until = std::chrono::steady_clock::now();
     return true;
+
+  case ProcessStreamStatus::Presence: {
+    const bool typing = result.message.rfind("typing|", 0) == 0;
+    WINDOW *border = typing ? inputBorder : chatBorder;
+    std::string title;
+
+    if (typing) {
+      title = "[ " + result.message.substr(7) + " is typing... ]";
+      p_typing_until =
+          std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    } else {
+      std::string names =
+          result.message.size() > 7 ? result.message.substr(7) : "";
+      std::replace(names.begin(), names.end(), '|', ' ');
+      title = "[ CHAT ROOM ]-[ online: " + names + " ]";
+    }
+
+    mvwhline(border, 0, 1, ACS_HLINE, screenWidth - 2);
+    mvwaddnstr(border, 0, 1, title.c_str(), screenWidth - 2);
+    wnoutrefresh(border);
+    wnoutrefresh(inputWin);
+    doupdate();
+    break;
+  }
 
   case ProcessStreamStatus::Acknowledgement:
     print_message(result.message, PrintKind::Server);
@@ -471,6 +495,16 @@ void ClientApp::handle_timer_event() {
 
   auto &connection = p_manager.connection;
 
+  if (p_typing_until != std::chrono::steady_clock::time_point{} &&
+      std::chrono::steady_clock::now() >= p_typing_until) {
+    mvwhline(inputBorder, 0, 1, ACS_HLINE, screenWidth - 2);
+    mvwaddstr(inputBorder, 0, 1, "[ MESSAGE ]");
+    wnoutrefresh(inputBorder);
+    wnoutrefresh(inputWin);
+    doupdate();
+    p_typing_until = {};
+  }
+
   if (server_heartbeat_expired()) {
     return;
   }
@@ -564,6 +598,14 @@ void ClientApp::handle_console_input_result(ConsoleInputResult result) {
     return;
   }
   case ConsoleInputStatus::NoInput: {
+    const auto now = std::chrono::steady_clock::now();
+    if (!result.buffer.empty() && result.buffer.front() != '/' &&
+        now - p_last_typing_sent >= std::chrono::seconds(1)) {
+      queue_write(&p_manager.connection,
+                  create_packet_stream(PacketType::Presence, "typing"));
+      enable_write_event();
+      p_last_typing_sent = now;
+    }
     return;
   }
   }
@@ -655,8 +697,9 @@ bool ClientApp::initialize() {
 
 void ClientApp::run() {
   while (p_running) {
+    const timespec tick{0, 200'000'000}; // 200 ms
     int nevents =
-        kevent(p_kq, nullptr, 0, p_event_list.data(), MAX_EVENTS, nullptr);
+        kevent(p_kq, nullptr, 0, p_event_list.data(), MAX_EVENTS, &tick);
     if (nevents < 0) {
       if (errno == EINTR)
         continue;
@@ -688,6 +731,16 @@ void ClientApp::run() {
         print_message("Unable to reconnect to server.", PrintKind::Error);
         p_running = false;
       }
+    }
+
+    if (p_typing_until != std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() >= p_typing_until) {
+      mvwhline(inputBorder, 0, 1, ACS_HLINE, screenWidth - 2);
+      mvwaddstr(inputBorder, 0, 1, "[ MESSAGE ]");
+      wnoutrefresh(inputBorder);
+      wnoutrefresh(inputWin);
+      doupdate();
+      p_typing_until = {};
     }
   }
 }

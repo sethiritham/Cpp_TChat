@@ -25,7 +25,8 @@ enum class ProcessStreamResult {
   ProcessComplete,
   DisconnectClient,
   SendPong,
-  PrintMessage
+  PrintMessage,
+  Typing,
 };
 
 enum class HandshakeStreamStatus {

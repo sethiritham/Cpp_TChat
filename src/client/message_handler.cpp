@@ -111,6 +111,12 @@ ProcessStreamResult process_data_stream(std::vector<uint8_t> &rx_buffer) {
     return result;
   }
 
+  case PacketType::Presence: {
+    result.message = std::move(payload);
+    result.status = ProcessStreamStatus::Presence;
+    return result;
+  }
+
   default: {
 
     result.status = ProcessStreamStatus::InvalidProtocolError;

@@ -46,6 +46,9 @@ RegisterClientStatus register_client(const std::string &username,
 
   int exit = sqlite3_open("database/user_pass.db", &DB);
 
+  if (username.empty() || username.find('|') != std::string::npos)
+    return RegisterClientStatus::UnknownError;
+
   if (exit != SQLITE_OK) {
     sqlite3_close(DB);
     return RegisterClientStatus::UnableToOpenDatabase;

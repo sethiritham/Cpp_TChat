@@ -226,10 +226,6 @@ void ClientManager::mark_timed_out_connections() {
         std::chrono::duration<double>(Clock::now() - connection.last_seen)
             .count();
 
-    std::cerr << "[TIMEOUT CHECK]"
-              << " fd = " << fd << " age = " << age << " seconds"
-              << " status = " << static_cast<int>(connection.status)
-              << " tx_queue = " << connection.tx_queue.size() << '\n';
     if (connection.status == ConnectionStatus::Closing ||
         connection.status == ConnectionStatus::AwaitingAuth)
       continue;
