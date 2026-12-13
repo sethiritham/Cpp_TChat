@@ -72,14 +72,10 @@ ProcessStreamResult process_data_stream(std::vector<uint8_t> &rx_buffer) {
       return result;
     }
 
-    if (payload[0] == 'S') {
-
-      result.sender = "SERVER";
-
+    if (payload[0] == 'S' || payload[0] == 'A') {
+      result.sender = payload[0] == 'A' ? "ADMIN" : "SERVER";
       result.message = payload.substr(2);
-
       result.status = ProcessStreamStatus::PrintMessage;
-
       return result;
     }
 

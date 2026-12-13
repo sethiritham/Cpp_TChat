@@ -9,6 +9,7 @@
 #include <openssl/sha.h>
 #include <random>
 #include <string>
+#include <vector>
 
 #define SERVER_TIMER_IDENT 999
 
@@ -30,7 +31,10 @@ std::string generate_token() {
   return random_string;
 }
 
-void EventHandler::set_kq(int kq) { p_kq = kq; }
+void EventHandler::set_kq(int kq) {
+  p_kq = kq;
+  client_manager_.set_kq(kq);
+}
 
 void EventHandler::handle_login_case(VerifyClientStatus status,
                                      ClientConnection *connection,
@@ -176,8 +180,24 @@ void EventHandler::handle_handshake_client(HandshakeResult result,
                                        result.request.token) &&
         client_manager_.reconnect_client(result.request.username, connection);
 
-    auto reply = create_packet_stream(PacketType::Ack, ok ? std::string("OK")
-                                                          : std::string("NO"));
+    std::vector<uint8_t> reply;
+
+    if (ok) {
+      reply = create_packet_stream(PacketType::Ack, std::string("OK"));
+
+      const std::string text =
+          result.request.username + " has rejoined the chat!";
+
+      auto packet = create_packet_stream(PacketType::Message, "S|" + text);
+
+      for (int fd : broadcast(connection->fd, packet, client_manager_))
+        enable_write_event(p_kq, fd);
+
+    } else {
+
+      reply = create_packet_stream(PacketType::Ack, std::string("NO"));
+    }
+
     queue_write(connection, reply);
 
     if (ok) {
@@ -516,7 +536,7 @@ void EventHandler::handle_kick_status(KickStatus status,
 bool EventHandler::handle_console_input_result(ConsoleInputResult result) {
   switch (result.status) {
   case ConsoleInputStatus::Message: {
-    std::string payload = "S|" + result.buffer;
+    std::string payload = "A|" + result.buffer;
 
     auto broad_pkt = create_packet_stream(PacketType::Message, payload);
 

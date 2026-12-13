@@ -11,3 +11,6 @@ server.key
 
 database/
 *.log
+
+web/node_modules
+

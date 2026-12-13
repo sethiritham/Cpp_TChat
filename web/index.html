@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TChat</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light dark; --bg:#e9edf5; --panel:#fff; --ink:#18213a; --muted:#68738c; --line:#d5dbe8; --accent:#3552d6; --mine:#dce3ff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141a2b; --panel:#1d2539; --ink:#e6eaf5; --muted:#96a0b8; --line:#2f3951; --accent:#7c93ff; --mine:#2e3c74; } }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 16px/1.45 "IBM Plex Sans", system-ui, sans-serif; background: var(--bg); color: var(--ink); height: 100dvh; display: flex; justify-content: center; }
+  [hidden] { display: none !important; }
+  main { width: 100%; max-width: 720px; display: flex; flex-direction: column; background: var(--panel); }
+  input, button { font: inherit; border-radius: 8px; border: 1px solid var(--line); padding: 10px 14px; }
+  input { background: transparent; color: inherit; min-width: 0; }
+  button { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; }
+  #login { margin: auto; width: min(100% - 48px, 320px); display: grid; gap: 12px; }
+  #chat { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  header { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header div { flex: 1; min-width: 0; }
+  h1 { font-size: 1.15rem; }
+  #online, .note, #typing { color: var(--muted); font-size: .85rem; }
+  #log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { align-self: flex-start; max-width: 80%; background: var(--bg); border-radius: 14px 14px 14px 4px; padding: 7px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg b { display: block; font-size: .8rem; }
+  .mine { align-self: flex-end; background: var(--mine); border-radius: 14px 14px 4px 14px; }
+  .note { align-self: center; }
+  #typing { min-height: 1.5em; padding: 0 16px; font-style: italic; }
+  #composer { display: flex; gap: 8px; padding: 10px 16px 16px; }
+  #text { flex: 1; }
+</style>
+</head>
+<body>
+<main>
+  <form id="login">
+    <h1>TChat</h1>
+    <input id="host" placeholder="Server IP (blank for localhost)" inputmode="decimal">
+    <input id="user" placeholder="Username" autocomplete="username" required maxlength="32" pattern="[^|]+">
+    <input id="pass" type="password" placeholder="Password" autocomplete="current-password" required maxlength="63">
+    <button value="login">Log in</button>
+    <button value="register" class="quiet">Create account</button>
+    <p id="error" class="note" role="alert"></p>
+  </form>
+  <section id="chat" hidden>
+    <header>
+      <div><h1>Chat room</h1><p id="online"></p></div>
+      <button id="logout" class="quiet">Log out</button>
+    </header>
+    <div id="log" aria-live="polite"></div>
+    <p id="typing"></p>
+    <form id="composer">
+      <input id="text" placeholder="Message" autocomplete="off" maxlength="1000">
+      <button id="send">Send</button>
+    </form>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let ws, lastTyping = 0, typingTimer;
+let session = JSON.parse(sessionStorage.getItem("tchat") || "null");
+
+function showLogin(error) {
+  session = null;
+  sessionStorage.removeItem("tchat");
+  $("chat").hidden = true;
+  $("login").hidden = false;
+  $("error").textContent = error;
+}
+
+function add(kind, text, from) {
+  const el = document.createElement("div");
+  el.className = kind;
+  if (from) {
+    const name = document.createElement("b");
+    name.textContent = from;
+    const hue = [...from].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+    // same scheme as the terminal: green for you, blue for admin, one colour per person
+    name.style.color = kind === "msg mine" ? "#1f9d55"
+      : kind === "msg admin" ? "var(--accent)" : `hsl(${hue} 65% 52%)`;
+    el.append(name);
+  }
+  el.append(text);
+  $("log").append(el);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function connect(first) {
+  let answered = false;
+  ws = new WebSocket(`wss://${location.host}`);
+  ws.onopen = () => ws.send(JSON.stringify(first));
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    if (m.type === "auth") {
+      answered = true;
+      session = { user: m.user, token: m.token, host: first.host };
+      sessionStorage.setItem("tchat", JSON.stringify(session));
+      $("login").hidden = true;
+      $("chat").hidden = false;
+      $("send").disabled = false;
+      $("typing").textContent = "";
+      $("pass").value = "";
+    } else if (m.type === "rejected") {
+      answered = true;
+      showLogin(first.type === "resume" ? "Your session expired. Log in again." : "Wrong username or password.");
+    } else if (m.type === "chat") {
+      $("typing").textContent = "";
+      add("msg", m.text, m.from);
+    } else if (m.type === "admin") {
+      add("msg admin", m.text, "Admin");
+    } else if (m.type === "system") {
+      add("note", m.text);
+    } else if (m.type === "online") {
+      $("online").textContent = `Online: ${m.names.join(", ")}`;
+    } else if (m.type === "typing") {
+      $("typing").textContent = `${m.names[0]} is typing…`;
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => $("typing").textContent = "", 2000);
+    }
+  };
+  ws.onclose = () => {
+    if (session) {
+      $("send").disabled = true;
+      $("typing").textContent = "Connection lost. Reconnecting…";
+      setTimeout(() => session && connect({ type: "resume", ...session }), 2000);
+    } else if (!answered) {
+      showLogin(first.type === "register"
+        ? "Could not create the account. Check the server IP; the username may be taken."
+        : "Cannot reach the chat server.");
+    }
+  };
+}
+
+$("login").onsubmit = (e) => {
+  e.preventDefault();
+  $("error").textContent = "";
+  $("log").textContent = "";
+  connect({ type: e.submitter?.value || "login", user: $("user").value, password: $("pass").value, host: $("host").value.trim() });
+};
+
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || $("send").disabled) return;
+  ws.send(JSON.stringify({ type: "message", text }));
+  add("msg mine", text, "You"); // the server does not echo your own messages
+  $("text").value = "";
+};
+
+$("text").oninput = () => {
+  if ($("text").value && !$("send").disabled && Date.now() - lastTyping > 1000) {
+    lastTyping = Date.now();
+    ws.send(JSON.stringify({ type: "typing" }));
+  }
+};
+
+$("logout").onclick = () => {
+  ws.onclose = null;
+  ws.close();
+  showLogin("");
+};
+
+if (session) {
+  $("login").hidden = true;
+  $("chat").hidden = false;
+  $("send").disabled = true;
+  connect({ type: "resume", ...session });
+}
+</script>
+</body>
+</html>

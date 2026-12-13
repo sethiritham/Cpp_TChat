@@ -111,8 +111,11 @@ class ClientManager {
 private:
   std::map<int, ClientConnection> connections_;
   std::map<std::string, ClientSession> sessions_;
+  int kq_ = -1;
 
 public:
+  void set_kq(int kq) { kq_ = kq; }
+
   KickStatus kick(const std::string &username);
   DisconnectStatus disconnect(ClientConnection *connection);
 

@@ -13,6 +13,7 @@
 
 AcceptClientStatus ClientManager::accept_client(int server_fd, SSL_CTX *ssl_ctx,
                                                 int kq) {
+
   if (ssl_ctx == nullptr) {
     return AcceptClientStatus::FailedHandshake;
   }
@@ -88,9 +89,12 @@ DisconnectStatus ClientManager::disconnect(ClientConnection *connection) {
     return DisconnectStatus::ClientNotFound;
   }
 
+  std::string left_username;
+
   for (auto &[username, session] : sessions_) {
     if (session.connection == connection) {
       session.connection = nullptr;
+      left_username = username;
 
       if (session.state == SessionState::Connected ||
           session.state == SessionState::Reconnected) {
@@ -116,6 +120,19 @@ DisconnectStatus ClientManager::disconnect(ClientConnection *connection) {
   close(fd);
 
   connections_.erase(it);
+
+  if (!left_username.empty()) {
+    const std::string text = left_username + " has left the chat!";
+    auto packet = create_packet_stream(PacketType::Message, "S|" + text);
+
+    for (int other_fd : broadcast(-1, packet, *this)) {
+      struct kevent ev{};
+      EV_SET(&ev, other_fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, nullptr);
+      kevent(kq_, &ev, 1, nullptr, 0, nullptr);
+    }
+
+    print_message(text, PrintKind::Server);
+  }
 
   return DisconnectStatus::Disconnected;
 }

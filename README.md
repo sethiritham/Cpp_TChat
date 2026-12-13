@@ -1,99 +1,82 @@
-# Cpp_TChat 💬
+# Cpp_TChat
 
-A lightweight, real-time terminal chat application built in C++.
-It features a **Text User Interface (TUI)** using `ncurses`, support for multiple clients, and a threaded client-server architecture.
+An encrypted chat system written in C++17: a non-blocking TLS server with a custom binary protocol, a terminal (ncurses) client and a web client.
 
-## 🚀 Features
+![Terminal and web clients chatting](docs/demo.gif)
 
-* **Real-time Messaging:** Low-latency communication using TCP sockets.
-* **Text User Interface (TUI):** Clean, scrolling chat history using `ncurses`.
-* **Multi-Client Support:** Multiple users can join a single server.
-* **Authentication:** Randomly generated session passwords for security.
-* **Admin Broadcasting:** Server host can broadcast messages to all connected clients.
-* **Threaded Architecture:** Handles sending and receiving simultaneously without blocking.
+## Features
 
-## 🛠️ Requirements
+- TLS connections served by a single-threaded `kqueue` event loop
+- Accounts with bcrypt password hashes in SQLite
+- Sessions that survive a server restart (60 s window) with automatic client reconnect
+- Token-bucket rate limiting against message floods
+- Online list, typing indicators, join and leave notices
+- Admin broadcast and kick from the server console
+- Web client for desktop and mobile
 
-* **OS:** Linux, macOS, or WSL (Windows Subsystem for Linux).
-* **Compiler:** `g++` (GCC) with C++11 support or higher.
-* **Libraries:** `ncurses` (for the GUI).
+## Architecture
 
-### Installing Dependencies
-
-**Ubuntu / Debian / WSL:**
-
-```bash
-sudo apt-get update
-sudo apt-get install libncurses5-dev libncursesw5-dev
+```mermaid
+flowchart LR
+    T[Terminal client] -- "TLS, binary protocol :8080" --> S[C++ server]
+    B[Browser] -- "WSS, JSON :3000" --> N[Node bridge]
+    N -- "TLS, binary protocol :8080" --> S
+    S --> D[(SQLite)]
 ```
 
-**Arch Linux:**
+Every packet has a 12-byte header (magic, version, type, sequence ID, payload length) followed by the payload.
+
+## Getting started
+
+Requires **macOS** (the server and client use `kqueue`), Xcode Command Line Tools, OpenSSL 3 and Node.js.
 
 ```bash
-sudo pacman -S ncurses
-```
-
-**MacOS:**
-
-```bash
-brew install ncurses
-```
-
-## ⚙️ Build & Run
-
-Clone the repository:
-
-```bash
+brew install openssl@3 node
 git clone https://github.com/sethiritham/Cpp_TChat.git
 cd Cpp_TChat
+make
+
+# self-signed certificate, needed once
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
+  -keyout server.key -out server.crt
 ```
 
-Compile the code: You must link pthread (for threads) and ncurses (for UI).
+Run each of these from the project root, in separate terminals:
 
 ```bash
-g++ ncurses_chat/main.cpp ncurses_chat/server.cpp ncurses_chat/client.cpp -o chat_app -pthread -lncurses
+./build/server                          # server
+./build/client                          # terminal client
+cd web && npm install && npm start      # web client
 ```
 
-Run the application:
+The bridge prints the URL to open. Other devices on the same network can use it too; accept the certificate warning. Terminal clients on other machines enter the server's IP at the prompt.
 
-```bash
-./chat_app
-```
+| Command | Where | Action |
+| --- | --- | --- |
+| `/quit` | client or server | Exit |
+| `/kick <user>` | server | Disconnect a user |
 
-## 📖 How to Use
+![Web client on a phone](docs/web.png)
 
-When you run the app, you will see a menu:
+## Session recovery
 
-```plaintext
-========== TERMINAL CHAT ==========
-1. Run Server
-2. Run Client
-```
+The server stores only a SHA-256 hash of each session token, with an expiry that is renewed while the client is connected. After a crash or restart, a client presents its token and resumes without logging in again.
 
-### 1. Hosting a Room (Server)
+![Client reconnecting after a server restart](docs/reconnect.gif)
 
-Select option **1**.
+## Engineering notes
 
-The server will start and generate a **Random Password** (e.g., `48291`).
+- **Framing:** TCP is a byte stream, so each read may hold part of a packet or several. The server buffers input and processes every complete packet.
+- **TLS buffering:** OpenSSL can hold decrypted bytes that `kqueue` cannot see, so reads check `SSL_pending`.
+- **Partial writes:** each connection has a send queue and offset, and waits for read or write readiness as OpenSSL asks.
 
-Share this password with your friends so they can join.
+## Limitations
 
-As the admin, you can type messages to broadcast to everyone.
+- The terminal client does not verify the server's certificate, so it is open to man-in-the-middle attacks.
+- The TLS handshake is blocking: one stalled client can delay everyone.
+- No message history or file transfer.
+- Not ready for exposure to the public internet.
 
-### 2. Joining a Room (Client)
+## License
 
-Select option **2**.
-
-Enter the **IP Address** of the connection.
-
-Enter your **Username**.
-
-Enter the **Room Password** shown on the Server's screen.
-
-Once connected, the TUI will launch, and you can chat freely!
-
-## 🐞 Troubleshooting
-
-* **"Port Busy" Error:** If you restart the server quickly, you might see a binding error. The code includes `SO_REUSEADDR` to fix this, but if it persists, wait 30 seconds or change the port in `main.cpp`.
-* **"Undefined reference to initscr":** This means you forgot to link the library. Make sure you added `-lncurses` to your compile command.
-* **Weird Characters (e.g., ^B^B):** Ensure your terminal supports standard ANSI escape codes. The app uses `keypad()` mode to handle scrolling and arrow keys correctly.
+[MIT](LICENSE)
