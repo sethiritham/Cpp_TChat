@@ -1,0 +1,10 @@
+{
+  "name": "tchat-web",
+  "private": true,
+  "scripts": {
+    "start": "node bridge.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}

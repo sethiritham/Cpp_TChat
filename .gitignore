@@ -1,16 +1,16 @@
-.vscode/
 build/
-database/
-*.json
+node_modules/
 *.o
-kqueue_example.cpp
+
+# runtime data and secrets
+database/
+*.db
+*.log
 server.crt
 server.key
-*.db
-*.DS_Store
 
-database/
-*.log
-
-web/node_modules
-
+# editor and OS
+.vscode/
+compile_commands.json
+.DS_Store
+kqueue_example.cpp
