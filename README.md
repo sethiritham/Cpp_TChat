@@ -62,8 +62,6 @@ The bridge prints the URL to open. Other devices on the same network can use it 
 
 The server stores only a SHA-256 hash of each session token, with an expiry that is renewed while the client is connected. After a crash or restart, a client presents its token and resumes without logging in again.
 
-![Client reconnecting after a server restart](docs/reconnect.gif)
-
 ## Engineering notes
 
 - **Framing:** TCP is a byte stream, so each read may hold part of a packet or several. The server buffers input and processes every complete packet.
