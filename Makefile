@@ -119,7 +119,11 @@ DEPFILES := $(sort \
 
 .PHONY: all server client clean
 
-all: server client
+all: server client server.crt
+
+server.crt:
+	openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
+	  -keyout server.key -out server.crt
 
 server: $(SERVER)
 

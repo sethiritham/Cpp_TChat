@@ -11,6 +11,7 @@
 #include <ctime>
 #include <deque>
 #include <fcntl.h>
+#include <functional>
 #include <map>
 #include <netinet/in.h>
 #include <openssl/err.h>

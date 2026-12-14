@@ -2,6 +2,7 @@
 #include "client/connection.hpp"
 #include "common/protocol.hpp"
 #include "common/ui.hpp"
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
